@@ -1,0 +1,7 @@
+{
+  "subscriber_id": "TP00798",
+  "risk_band": "High",
+  "recommended_action": "Offer an auto-renew setup call and a 7 day grace extension.",
+  "policy_source": "retention_offers_policy.txt",
+  "eligibility_note": "Previous offer acceptance history is unavailable. The retention desk must verify the 180-day restriction and active-offer/coupon restrictions before approval."
+}
