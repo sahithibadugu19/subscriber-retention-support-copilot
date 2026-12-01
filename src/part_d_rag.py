@@ -1,5 +1,5 @@
 
-"""RAG policy assistant: load and chunk policy documents."""
+"""RAG policy assistant: load, chunk, retrieve, and evaluate policy documents."""
 
 import os
 import glob
@@ -10,7 +10,6 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from llm_client import call_llm
-
 from chromadb.utils.embedding_functions import DefaultEmbeddingFunction
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -34,6 +33,7 @@ def chunk_text(text, chunk_size=400, overlap=60):
         start += step
 
     return chunks
+
 
 def load_policy_chunks():
     """Load policy text files and split them into chunks."""
@@ -64,12 +64,12 @@ def load_policy_chunks():
 
     return all_chunks, all_metadata, all_ids
 
+
 def build_policy_collection():
     """Create an in-memory ChromaDB collection for policy chunks."""
     chunks, metadata, ids = load_policy_chunks()
 
     client = chromadb.Client()
-
     embedding_function = DefaultEmbeddingFunction()
 
     collection = client.create_collection(
@@ -87,6 +87,7 @@ def build_policy_collection():
     print("Policy chunks added to ChromaDB:", collection.count())
 
     return collection
+
 
 def retrieve_policy_chunks(collection, question, k=3):
     """Retrieve the most relevant policy chunks for a question."""
@@ -109,16 +110,20 @@ def retrieve_policy_chunks(collection, question, k=3):
         })
 
     return retrieved_chunks
+
+
 def answer_policy_question(collection, question):
     """Answer a policy question using retrieved policy information."""
 
-    # Retrieve the three most relevant policy chunks
-    retrieved_chunks = retrieve_policy_chunks(collection, question, k=3)
-        # Check whether retrieved information is relevant enough
+    retrieved_chunks = retrieve_policy_chunks(
+        collection, question, k=3
+    )
+
     if not retrieved_chunks or max(
         chunk["similarity"] for chunk in retrieved_chunks
     ) < 0.35:
         return "I couldn't find this information in the available policies."
+
     print("\nRetrieved Policy Chunks:")
 
     for chunk in retrieved_chunks:
@@ -127,12 +132,10 @@ def answer_policy_question(collection, question):
             "| Similarity:", round(chunk["similarity"], 3)
         )
 
-    # Combine retrieved policy information into one context
     context = "\n\n".join(
         chunk["text"] for chunk in retrieved_chunks
     )
 
-    # Prepare the prompt
     messages = [
         {
             "role": "system",
@@ -150,69 +153,15 @@ def answer_policy_question(collection, question):
             "content": (
                 f"CONTEXT:\n{context}\n"
                 f"QUESTION:\n{question}"
-                
             )
         }
     ]
 
-    # Generate the answer using the LLM
     answer = call_llm(messages)
 
     return answer
-def evaluate_retrieval(collection):
-    """Evaluate policy retrieval using the 16 evaluation questions."""
-    eval_path = os.path.join(ROOT, "data", "raw", "policy_eval.csv")
-    evaluation = pd.read_csv(eval_path)
 
-    top1_correct = 0
-    top3_correct = 0
-        # Load policy chunks for keyword search
-    chunks, metadata, _ = load_policy_chunks()
 
-    keyword_top3_correct = 0
-    answerable_count = 0
-    unanswerable_count = 0
-
-    for _, row in evaluation.iterrows():
-        question = row["question"]
-        expected_file = row["expected_file"]
-
-        results = retrieve_policy_chunks(collection, question, k=3)
-
-        keyword_results = keyword_search(question, chunks, metadata, k=3)
-        if pd.isna(expected_file):
-            unanswerable_count += 1
-            continue
-
-        answerable_count += 1
-
-        if results[0]["source"] == expected_file:
-            top1_correct += 1
-
-        if any(result["source"] == expected_file for result in results):
-            top3_correct += 1
-        if any(result["source"] == expected_file for result in keyword_results):
-            keyword_top3_correct += 1  
-
-    print("\n--- Retrieval Evaluation ---")
-    print("Total questions:", len(evaluation))
-    print("Answerable questions:", answerable_count)
-    print("Unanswerable questions:", unanswerable_count)
-
-    print(
-        f"Top-1 accuracy: {top1_correct}/{answerable_count} "
-        f"({top1_correct / answerable_count * 100:.2f}%)"
-    )
-
-    print(
-        f"Top-3 accuracy: {top3_correct}/{answerable_count} "
-        f"({top3_correct / answerable_count * 100:.2f}%)"
-    )
-    print(
-        f"Keyword Search Top-3 accuracy: "
-        f"{keyword_top3_correct}/{answerable_count} "
-        f"({keyword_top3_correct / answerable_count * 100:.2f}%)"
-    )
 def keyword_search(question, chunks, metadata, k=3):
     """Retrieve chunks using simple keyword matching."""
     question_words = set(question.lower().split())
@@ -233,6 +182,125 @@ def keyword_search(question, chunks, metadata, k=3):
 
     return scores[:k]
 
+
+def evaluate_retrieval(collection):
+    """Evaluate policy retrieval and save question-level results."""
+
+    eval_path = os.path.join(
+        ROOT, "data", "raw", "policy_eval.csv"
+    )
+    output_path = os.path.join(
+        ROOT, "outputs", "rag_eval.csv"
+    )
+
+    evaluation = pd.read_csv(eval_path)
+
+    chunks, metadata, _ = load_policy_chunks()
+
+    top1_correct = 0
+    top3_correct = 0
+    keyword_top3_correct = 0
+    answerable_count = 0
+    unanswerable_count = 0
+
+    evaluation_results = []
+
+    for _, row in evaluation.iterrows():
+        question = row["question"]
+        expected_file = row["expected_file"]
+
+        results = retrieve_policy_chunks(
+            collection, question, k=3
+        )
+
+        keyword_results = keyword_search(
+            question, chunks, metadata, k=3
+        )
+
+        is_answerable = pd.notna(expected_file)
+
+        retrieved_top1 = (
+            results[0]["source"] if results else None
+        )
+
+        retrieved_top3 = "; ".join(
+            result["source"] for result in results
+        )
+
+        keyword_top3 = "; ".join(
+            result["source"] for result in keyword_results
+        )
+
+        if is_answerable:
+            answerable_count += 1
+
+            top1_match = retrieved_top1 == expected_file
+
+            top3_match = any(
+                result["source"] == expected_file
+                for result in results
+            )
+
+            keyword_match = any(
+                result["source"] == expected_file
+                for result in keyword_results
+            )
+
+            top1_correct += int(top1_match)
+            top3_correct += int(top3_match)
+            keyword_top3_correct += int(keyword_match)
+
+        else:
+            unanswerable_count += 1
+            top1_match = None
+            top3_match = None
+            keyword_match = None
+
+        evaluation_results.append({
+            "question": question,
+            "expected_file": (
+                expected_file if is_answerable else None
+            ),
+            "answerable": is_answerable,
+            "retrieved_top1": retrieved_top1,
+            "retrieved_top3": retrieved_top3,
+            "keyword_top3": keyword_top3,
+            "top1_correct": top1_match,
+            "top3_correct": top3_match,
+            "keyword_top3_correct": keyword_match
+        })
+
+    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+
+    pd.DataFrame(evaluation_results).to_csv(
+        output_path, index=False
+    )
+
+    print("\n--- Retrieval Evaluation ---")
+    print("Total questions:", len(evaluation))
+    print("Answerable questions:", answerable_count)
+    print("Unanswerable questions:", unanswerable_count)
+
+    if answerable_count > 0:
+        print(
+            f"Top-1 accuracy: {top1_correct}/{answerable_count} "
+            f"({top1_correct / answerable_count * 100:.2f}%)"
+        )
+
+        print(
+            f"Top-3 accuracy: {top3_correct}/{answerable_count} "
+            f"({top3_correct / answerable_count * 100:.2f}%)"
+        )
+
+        print(
+            f"Keyword Search Top-3 accuracy: "
+            f"{keyword_top3_correct}/{answerable_count} "
+            f"({keyword_top3_correct / answerable_count * 100:.2f}%)"
+        )
+
+    print("\nEvaluation results saved to:", output_path)
+
+
 if __name__ == "__main__":
     collection = build_policy_collection()
 
@@ -240,12 +308,16 @@ if __name__ == "__main__":
 
     print("\n--- Policy Question Answering ---")
 
-    question = "What happens if my recharge amount is deducted but the recharge fails?"
+    question = (
+        "What happens if my recharge amount is deducted "
+        "but the recharge fails?"
+    )
 
     answer = answer_policy_question(collection, question)
 
     print("\nCustomer Question:", question)
     print("Assistant Answer:", answer)
+
     question2 = "Does Tata Play provide a student discount?"
 
     answer2 = answer_policy_question(collection, question2)

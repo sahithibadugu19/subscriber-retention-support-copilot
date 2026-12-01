@@ -21,7 +21,7 @@ from llm_client import call_llm
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 TICKETS_PATH = os.path.join(ROOT, "data", "raw", "tickets.csv")
-OUTPUT_PATH = os.path.join(ROOT, "outputs", "ticket_extraction.jsonl")
+OUTPUT_PATH = os.path.join(ROOT, "outputs", "ticket_extractions.jsonl")
 
 
 class TicketRecord(BaseModel):

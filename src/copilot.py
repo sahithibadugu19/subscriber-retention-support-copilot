@@ -11,22 +11,24 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from llm_client import call_llm
 
 
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+OUTPUT_DIR = os.path.join(ROOT, "outputs")
+
+
 def load_data():
     """Load all required datasets."""
 
-    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
     subscribers = pd.read_csv(
-        os.path.join(base_dir, "data", "raw", "subscribers.csv")
+        os.path.join(ROOT, "data", "raw", "subscribers.csv")
     )
     priority = pd.read_csv(
-        os.path.join(base_dir, "outputs", "retention_priority.csv")
+        os.path.join(OUTPUT_DIR, "retention_priority.csv")
     )
     plans = pd.read_csv(
-        os.path.join(base_dir, "data", "raw", "plans.csv")
+        os.path.join(ROOT, "data", "raw", "plans.csv")
     )
     recharges = pd.read_csv(
-        os.path.join(base_dir, "data", "raw", "recharges.csv")
+        os.path.join(ROOT, "data", "raw", "recharges.csv")
     )
 
     return subscribers, priority, plans, recharges
@@ -101,10 +103,8 @@ def count_failed_recharges(subscriber_id):
 def load_retention_policy():
     """Load the retention offers policy."""
 
-    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
     policy_path = os.path.join(
-        base_dir, "data", "policies", "retention_offers_policy.txt"
+        ROOT, "data", "policies", "retention_offers_policy.txt"
     )
 
     with open(policy_path, "r", encoding="utf-8") as file:
@@ -179,9 +179,14 @@ def generate_retention_brief(subscriber_id):
     try:
         brief_data = json.loads(response)
 
-        brief_data["eligibility_note"] = eligibility_note
+        if isinstance(brief_data, dict):
+            brief_data["eligibility_note"] = eligibility_note
+            return json.dumps(brief_data, indent=2)
 
-        return json.dumps(brief_data, indent=2)
+        return json.dumps({
+            "brief": brief_data,
+            "eligibility_note": eligibility_note
+        }, indent=2)
 
     except (json.JSONDecodeError, TypeError):
         return (
@@ -191,49 +196,77 @@ def generate_retention_brief(subscriber_id):
         )
 
 
+def generate_retention_briefs():
+    """Generate and save briefs for the top 15 priority subscribers."""
+
+    _, priority, _, _ = load_data()
+
+    top_subscribers = priority.head(15)
+
+    output_path = os.path.join(
+        OUTPUT_DIR, "retention_briefs.jsonl"
+    )
+
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
+
+    generated_count = 0
+
+    with open(output_path, "w", encoding="utf-8") as file:
+        for _, row in top_subscribers.iterrows():
+
+            subscriber_id = row["subscriber_id"]
+
+            print(
+                f"\nGenerating brief for {subscriber_id}..."
+            )
+
+            brief = generate_retention_brief(subscriber_id)
+
+            try:
+                brief_data = json.loads(brief)
+
+                if isinstance(brief_data, dict):
+                    record = brief_data.copy()
+                    record["subscriber_id"] = subscriber_id
+                else:
+                    record = {
+                        "subscriber_id": subscriber_id,
+                        "brief": brief_data
+                    }
+
+            except (json.JSONDecodeError, TypeError):
+                record = {
+                    "subscriber_id": subscriber_id,
+                    "brief": brief
+                }
+
+            file.write(
+                json.dumps(record, ensure_ascii=False) + "\n"
+            )
+
+            generated_count += 1
+
+            print(
+                f"Brief generated for {subscriber_id}"
+            )
+
+            # Preserve the existing individual brief for TP00798.
+            if subscriber_id == "TP00798":
+                individual_path = os.path.join(
+                    OUTPUT_DIR,
+                    f"retention_brief_{subscriber_id}.json"
+                )
+
+                with open(
+                    individual_path, "w", encoding="utf-8"
+                ) as individual_file:
+                    individual_file.write(brief)
+
+    print("\n--- Retention Brief Generation Summary ---")
+    print("Priority subscribers:", len(top_subscribers))
+    print("Briefs generated:", generated_count)
+    print("Output saved to:", output_path)
+
+
 if __name__ == "__main__":
-
-    subscriber_id = "TP00798"
-
-    details = get_subscriber_details(subscriber_id)
-
-    if details:
-        print("\nSubscriber Details:")
-        print("Subscriber ID:", details["subscriber"]["subscriber_id"])
-        print("City:", details["subscriber"]["city"])
-        print("Tenure:", details["subscriber"]["tenure_months"], "months")
-
-        print("\nRisk Details:")
-        print("Churn Probability:", details["risk"]["churn_probability"])
-        print("Revenue at Risk:", details["risk"]["revenue_at_risk_inr"])
-
-        print("\nPlan Details:")
-        print("Plan Name:", details["plan"]["plan_name"])
-        print("Monthly Price:", details["plan"]["monthly_price_inr"])
-
-        risk_band = get_risk_band(
-            details["risk"]["churn_probability"]
-        )
-        print("\nRisk Band:", risk_band)
-
-        failed_count = count_failed_recharges(subscriber_id)
-        print("Failed Recharges in Available Six-Month Period:", failed_count)
-
-        print("\nGenerating Retention Brief...")
-
-        brief = generate_retention_brief(subscriber_id)
-
-        print("\nGenerated Retention Brief:")
-        print(brief)
-        output_path = os.path.join(
-        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-        "outputs",
-         f"retention_brief_{subscriber_id}.json"
-        )
-        with open(output_path, "w", encoding="utf-8") as file:
-            file.write(brief)
-
-        print("\nRetention brief saved to:", output_path)
-
-    else:
-        print("Subscriber not found in retention priority data.")
+    generate_retention_briefs()
