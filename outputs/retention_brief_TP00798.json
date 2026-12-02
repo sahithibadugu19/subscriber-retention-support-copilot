@@ -1,6 +1,12 @@
 {
   "subscriber_id": "TP00798",
+  "churn_probability": 0.8176,
   "risk_band": "High",
+  "segment_name": "Premium",
+  "tenure_months": 13,
+  "failed_recharges_6m": 3,
+  "predicted_next_recharge_inr": 973.5548474581155,
+  "revenue_at_risk_inr": 795.9950805725427,
   "recommended_action": "Offer an auto-renew setup call and a 7 day grace extension.",
   "policy_source": "retention_offers_policy.txt",
   "eligibility_note": "Previous offer acceptance history is unavailable. The retention desk must verify the 180-day restriction and active-offer/coupon restrictions before approval."

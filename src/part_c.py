@@ -1,7 +1,6 @@
 
 import pandas as pd
 import numpy as np
-import matplotlib.pyplot as plt
 import joblib
 from sklearn.model_selection import train_test_split, GridSearchCV
 from sklearn.pipeline import Pipeline
@@ -69,23 +68,6 @@ metrics_df.to_csv(
     output_dir / "cluster_metrics.csv",
     index=False
 )
-
-# Plot elbow and silhouette scores
-fig, axes = plt.subplots(1, 2, figsize=(12, 5))
-
-axes[0].plot(metrics_df["K"], metrics_df["Inertia"], marker="o")
-axes[0].set_title("Elbow Method")
-axes[0].set_xlabel("Number of Clusters (K)")
-axes[0].set_ylabel("Inertia")
-
-axes[1].plot(metrics_df["K"], metrics_df["Silhouette"], marker="o")
-axes[1].set_title("Silhouette Score")
-axes[1].set_xlabel("Number of Clusters (K)")
-axes[1].set_ylabel("Silhouette Score")
-
-plt.tight_layout()
-plt.savefig(output_dir / "clustering_analysis.png")
-plt.show()
 
 
 # TASK 2: Segment Profiling

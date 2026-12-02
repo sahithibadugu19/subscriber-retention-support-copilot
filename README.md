@@ -19,7 +19,6 @@ All datasets are synthetically generated for educational and analytical purposes
 - Pandas and NumPy
 - Scikit-learn
 - SQLite
-- Matplotlib
 - Joblib
 - ChromaDB
 - ONNX MiniLM embeddings
@@ -28,13 +27,24 @@ All datasets are synthetically generated for educational and analytical purposes
 - OpenRouter API integration
 - Git and GitHub
 
+### Package Versions
+
+The project uses the following pinned package versions:
+
+- pandas: 3.1.1
+- numpy: 2.5.5
+- scikit-learn: 1.9.1
+- joblib: 1.6.0
+- chromadb: 1.5.9
+- langchain-core: 1.8.4
+- pydantic: 2.14.4
+- requests: 2.34.2
+- onnxruntime: 1.32.0
+- scipy: 1.18.1
 ## Reproduce
 
-### Repository
 
-GitHub repository:
 
-https://github.com/sahithibadugu19/subscriber-retention-support-copilot
 
 ### Requirements
 
@@ -43,12 +53,9 @@ https://github.com/sahithibadugu19/subscriber-retention-support-copilot
 - Git
 - Internet connection for dependency installation and any configured external LLM API calls
 
-### Step 1: Clone the repository
+### Step 1: Open the project folder
 
-```bash
-git clone https://github.com/sahithibadugu19/subscriber-retention-support-copilot.git
-cd subscriber-retention-support-copilot
-```
+Open the `subscriber-retention-support-copilot` folder in VS Code and open PowerShell in the project root directory.
 
 ### Step 2: Create a virtual environment
 
@@ -75,7 +82,7 @@ python -m pip install -r requirements.txt
 
 Run the stages in order because later stages depend on the data and outputs produced by earlier stages.
 
-**Part A – Data Foundation**
+**Part A - Data Foundation**
 
 ```bash
 python generate_data.py
@@ -86,7 +93,7 @@ python create_database.py
 python run_queries.py
 ```
 
-**Part B – Churn Prediction**
+**Part B - Churn Prediction**
 
 ```bash
 python src/build_features.py
@@ -99,24 +106,24 @@ python src/evaluate_test.py
 python src/analyze_model.py
 ```
 
-**Part C – Segments, Spend Model and Revenue at Risk**
+**Part C - Segments, Spend Model and Revenue at Risk**
 
 ```bash
 python src/part_c.py
 ```
 
-**Part D – RAG, Ticket Classification, Extraction and Copilot**
+**Part D - RAG, Ticket Classification, Extraction and Copilot**
 
 ```bash
 python src/part_d_rag.py
 python src/part_d_classification.py
 python src/part_d_extraction.py
-python src/copilot.py
+python copilot.py
 ```
 
 The scripts use the project data and previously generated outputs. Run the stages in sequence to reproduce the complete workflow.
 
-The supplied `generate_data.py` and `src/mock_llm.py` files are retained without modification.
+The supplied `generate_data.py` and `mock_llm.py` files are retained without modification.
 
 ## Part A
 
@@ -152,9 +159,45 @@ Data quality checks covered:
 - Duplicate recharge IDs
 - Orphan recharge records
 
-Cleaned datasets were stored under `data/clean/` and `data/cleaned/`.
+Cleaned datasets were stored under `data/clean/`.
 
 Missing values were not artificially filled during the initial Part A cleaning process.
+
+### Detailed Data Quality Results
+
+**Subscriber data**
+
+- Initial rows: 2,415
+- Duplicate rows: 15
+- Unique subscriber IDs after deduplication: 2,400
+- Blank age values: 99
+- Invalid age values: 6
+- Blank payment mode values: 116
+- Distinct city values: 22
+- Distinct auto-renew values before standardization: 6
+- Blank next-cycle recharge values: 516
+
+After cleaning:
+- Subscribers retained: 2,400
+- Missing age values: 104
+- Missing payment mode values: 114
+- Auto-renew values standardized to No (1,355) and Yes (1,045).
+
+**Recharge data**
+
+- Initial rows: 13,055
+- Duplicate rows removed: 60
+- Orphan subscriber records removed: 10
+- Non-numeric recharge amounts identified: 366
+- Non-numeric amounts rebuilt using monthly recharge values: 364
+- Final recharge rows: 12,985
+
+Final recharge status counts:
+- Success: 11,442
+- Failed: 1,422
+- Pending: 121
+
+Successful recharge revenue: INR 6,457,573.
 
 ### SQLite Database
 
@@ -181,6 +224,56 @@ SQL queries were executed to analyze:
 
 SQL queries are available in `sql/queries.sql`.
 
+### SQL Query Results
+
+**Q1. Revenue by subscription plan**
+
+| Plan | Successful Revenue (INR) | Average Recharge (INR) | Subscribers |
+|---|---:|---:|---:|
+| Premium | 1,471,199 | 860.35 | 339 |
+| Standard | 1,323,622 | 492.60 | 559 |
+| Standard HD | 1,283,471 | 645.61 | 407 |
+| Premium Plus | 1,262,398 | 1,075.30 | 228 |
+| Basic | 782,554 | 326.61 | 493 |
+| Basic Lite | 334,329 | 224.83 | 298 |
+
+**Q2. Subscribers without successful recharges**
+
+- 76 subscribers had no successful recharge.
+- 68 of these subscribers had zero tenure.
+- An INNER JOIN would exclude subscribers without matching successful recharge records. A LEFT JOIN is required to retain them.
+
+**Q3. City-wise rankings using window functions**
+
+The analysis used `RANK()`, `DENSE_RANK()` and `ROW_NUMBER()`.
+
+Number of rank-1 rows by city using RANK():
+
+| City | Rank-1 Rows |
+|---|---:|
+| Bengaluru | 10 |
+| Chennai | 10 |
+| Delhi | 5 |
+| Hyderabad | 5 |
+| Kolkata | 2 |
+| Mumbai | 6 |
+| Pune | 4 |
+
+For Kolkata, the top four rows were:
+
+| Subscriber | Spend | RANK | DENSE_RANK | ROW_NUMBER |
+|---|---:|---:|---:|---:|
+| TP00074 | 6,876 | 1 | 1 | 1 |
+| TP00917 | 6,876 | 1 | 1 | 2 |
+| TP00143 | 6,582 | 3 | 2 | 3 |
+| TP01355 | 6,582 | 3 | 2 | 4 |
+
+`ROW_NUMBER()` can select exactly one top spender per city. `RANK()` and `DENSE_RANK()` retain ties, so they may return multiple top-ranked subscribers.
+
+**Q4. Running successful recharge totals**
+
+For subscriber `TP00010`, the query returned five successful recharge records. The final cumulative recharge amount was INR 2,490.
+
 ### Part A Outcome
 
 The project established a cleaned and structured data foundation for subsequent machine learning and support automation stages.
@@ -197,14 +290,14 @@ The objective is to predict subscribers likely to churn during April 2026 using 
 | Decision-making actor | Retention team |
 | Prediction target | `churned` |
 | Prediction type | Binary classification |
-| Positive class | 1 – Churned |
-| Negative class | 0 – Not churned |
-| False Negative cost | ₹1,200 |
-| False Positive cost | ₹300 |
+| Positive class | 1 - Churned |
+| Negative class | 0 - Not churned |
+| False Negative cost | INR1,200 |
+| False Positive cost | INR300 |
 
 The business cost formula is:
 
-`Total Cost = (1200 × FN) + (300 × FP)`
+`Total Cost = (1200 x FN) + (300 x FP)`
 
 ### Class Distribution
 
@@ -244,7 +337,16 @@ The following leakage columns were excluded:
 - `closure_request_logged`
 - `next_cycle_recharge_inr`
 
-A leakage experiment using Random Forest demonstrated unusually high performance when these columns were included. They were excluded from subsequent models because they reveal cancellation-related or future information unavailable at prediction time.
+A leakage experiment using Random Forest demonstrated unusually high performance when these columns were included.
+**Leakage experiment results**
+
+| Experiment | Accuracy | F1-score |
+|---|---:|---:|
+| With leakage columns | 0.983 | 0.961 |
+| Without leakage columns | 0.820 | 0.510 |
+
+The leakage columns artificially inflated model performance because they contained information related to the target or future events. Removing them produced a more realistic estimate of predictive performance.
+They were excluded from subsequent models because they reveal cancellation-related or future information unavailable at prediction time.
 
 ### Dataset Splitting
 
@@ -291,27 +393,56 @@ The following models were trained and evaluated:
 
 The majority baseline failed to identify churned subscribers. Decision Tree and Random Forest showed signs of overfitting because of their perfect training accuracy and lower validation performance.
 
+**Decision Tree Depth Analysis**
+
+Decision Tree models were evaluated at maximum depths from 1 to 10 using the same training and validation datasets.
+
+| Maximum Depth | Training Accuracy | Validation F1 |
+|---:|---:|---:|
+| 1 | 0.815 | 0.434 |
+| 2 | 0.832 | 0.413 |
+| 3 | 0.839 | 0.408 |
+| 4 | 0.844 | 0.422 |
+| 5 | 0.862 | 0.529 |
+| 6 | 0.883 | 0.545 |
+| 7 | 0.908 | 0.488 |
+| 8 | 0.924 | 0.489 |
+| 9 | 0.944 | 0.468 |
+| 10 | 0.957 | 0.440 |
+
+Depth 6 achieved the highest validation F1-score of 0.545. As depth increased beyond 6, training accuracy continued to improve while validation F1 declined, indicating overfitting. This experiment demonstrates why model complexity should be evaluated using validation performance rather than training accuracy alone.
+
+
 ### Hyperparameter Tuning
 
-GridSearchCV was performed using five-fold StratifiedKFold cross-validation on training data.
+GridSearchCV was performed using five-fold StratifiedKFold cross-validation on the training data. The scoring metric was F1-score.
 
 **Logistic Regression**
 
 - Search values: `C = [0.01, 0.1, 1, 10, 100]`
-- Best C: 100
-- Mean CV F1: 0.507
-- CV standard deviation: 0.035
+- Parameter combinations: 5
+- Total cross-validation fits: 25
+- Best parameter: `C = 100`
+- Mean CV F1: `0.5073`
+- CV F1 standard deviation: `0.0352`
 
 **Random Forest**
 
 - `n_estimators = [50, 100, 150]`
 - `max_depth = [3, 4, 5, 6, 8]`
 - `max_features = [3, 4, 5]`
-- Total combinations: 45
+- Parameter combinations: 45
 - Total cross-validation fits: 225
-- Best parameters: 100 estimators, depth 8, max features 5
-- Mean CV F1: 0.439
-- CV standard deviation: 0.061
+- Best parameters: `n_estimators = 100`, `max_depth = 8`, `max_features = 5`
+- Mean CV F1: `0.4385`
+- CV F1 standard deviation: `0.0614`
+
+| Model | Combinations | CV Fits | Mean CV F1 | CV F1 Standard Deviation |
+|---|---:|---:|---:|---:|
+| Logistic Regression | 5 | 25 | 0.5073 | 0.0352 |
+| Random Forest | 45 | 225 | 0.4385 | 0.0614 |
+
+Logistic Regression showed more consistent performance across the five folds because its CV F1 standard deviation was lower. However, final model selection was based on validation business cost rather than CV F1 alone. Random Forest was selected because it achieved the lower validation cost.
 
 ### Cost-Based Threshold Selection
 
@@ -319,8 +450,8 @@ Thresholds from 0.10 to 0.90 were evaluated in increments of 0.05.
 
 | Model | Best Threshold | Minimum Validation Cost |
 |---|---:|---:|
-| Logistic Regression | 0.20 | ₹56,400 |
-| Random Forest | 0.30 | ₹53,100 |
+| Logistic Regression | 0.20 | INR56,400 |
+| Random Forest | 0.30 | INR53,100 |
 
 Random Forest was selected because it achieved the lowest validation business cost.
 
@@ -341,26 +472,26 @@ Final test metrics:
 | Precision | 45.74% | 52.48% |
 | Recall | 83.50% | 71.84% |
 | F1-score | 0.591 | 0.607 |
-| Test Business Cost | ₹51,000 | ₹54,900 |
+| Test Business Cost | INR51,000 | INR54,900 |
 
 Business cost comparison:
 
 | Strategy | Business Cost |
 |---|---:|
-| No retention action | ₹1,23,600 |
-| Offer retention incentives to everyone | ₹1,13,100 |
-| Logistic Regression | ₹51,000 |
-| Random Forest | ₹54,900 |
+| No retention action | INR1,23,600 |
+| Offer retention incentives to everyone | INR1,13,100 |
+| Logistic Regression | INR51,000 |
+| Random Forest | INR54,900 |
 
-Random Forest was retained as the final model because it achieved the lowest validation business cost. The model also achieved 80.00% test accuracy, 71.84% test recall and a 0.607 test F1-score.
+Random Forest was selected using validation results only because its minimum validation business cost (INR53,100) was lower than Logistic Regression's (INR56,400). On the untouched test set, Logistic Regression achieved a lower cost (INR51,000) than Random Forest (INR54,900). This difference is reported transparently; the final model was not changed based on test results, preserving the test set as an independent final evaluation.
 
 Acceptance criteria:
 
 | Criterion | Requirement | Random Forest Result | Status |
 |---|---:|---:|---|
-| Test cost | ≤ ₹74,160 | ₹54,900 | Pass |
-| Test recall | ≥ 0.55 | 0.718 | Pass |
-| Test F1 | ≥ 0.50 | 0.607 | Pass |
+| Test cost | <= INR74,160 | INR54,900 | Pass |
+| Test recall | >= 0.55 | 0.718 | Pass |
+| Test F1 | >= 0.50 | 0.607 | Pass |
 
 ### Model Interpretation
 
@@ -373,6 +504,16 @@ Top Random Forest features:
 | `tenure_months` | 0.0818 |
 | `n_success_6m` | 0.0786 |
 | `hd_hours_per_week` | 0.0668 |
+
+Business interpretation:
+
+- `support_calls_90d`: More recent support calls may indicate unresolved problems or subscriber dissatisfaction.
+- `recency_days`: A longer gap since the last successful recharge may indicate reduced engagement.
+- `tenure_months`: Subscriber tenure helps distinguish newer subscribers from established customers.
+- `n_success_6m`: Successful recharge frequency reflects recharge engagement.
+- `hd_hours_per_week`: HD viewing activity may help indicate content engagement.
+
+These are model importance signals, not proof of causal relationships.
 
 Support calls during the last 90 days was the most important feature.
 
@@ -413,7 +554,7 @@ The final Random Forest model achieved:
 - 80.00% test accuracy
 - 71.84% test recall
 - 0.607 test F1-score
-- ₹54,900 test business cost
+- INR54,900 test business cost
 
 ## Part C
 
@@ -431,6 +572,8 @@ StandardScaler was applied before clustering.
 
 K values from 2 to 8 were evaluated.
 
+The K-Means models used `n_init=10` and `random_state=42`. The three clustering features were standardized using StandardScaler before fitting the models.
+
 | K | Inertia | Silhouette Score |
 |---|---:|---:|
 | 2 | 3728.219 | 0.420 |
@@ -441,13 +584,12 @@ K values from 2 to 8 were evaluated.
 | 7 | 1292.830 | 0.364 |
 | 8 | 1191.417 | 0.336 |
 
-**Selected K = 4**
+### Selected K = 4
 
-K=4 was selected by balancing the elbow pattern, silhouette score and business interpretability. Four clusters provide useful subscriber groups for targeted retention strategies.
+Although K=2 produced the highest silhouette score (0.420), it did not provide the same level of business segmentation. K=8 produced the lowest inertia, but inertia naturally decreases as the number of clusters increases. Therefore, neither metric alone determines the best K. K=4 was selected by balancing the elbow pattern, cluster separation and business interpretability.
 
 ### Segment Profiling
-
-| Segment ID | Subscribers | Mean Tenure | Mean Hours | Mean Recharge (₹) | Churn Rate |
+| Segment ID | Subscribers | Mean Tenure | Mean Hours | Mean Recharge (INR) | Churn Rate |
 |---|---:|---:|---:|---:|---:|
 | 0 | 593 | 23.58 | 7.08 | 301.33 | 22% |
 | 1 | 543 | 34.16 | 22.24 | 559.73 | 13% |
@@ -465,7 +607,7 @@ Segment names and recommended actions:
 
 Churn rate was used only to profile the resulting clusters, not as an input feature during clustering.
 
-A new subscriber with tenure of 4 months, 15 weekly viewing hours and a monthly recharge of ₹520 was assigned to Segment 3 (At-Risk). Manual centroid-distance assignment matched `KMeans.predict()`.
+A new subscriber with tenure of 4 months, 15 weekly viewing hours and a monthly recharge of INR520 was assigned to Segment 3 (At-Risk). Manual centroid-distance assignment matched `KMeans.predict()`.
 
 All 2,400 subscriber assignments were saved to `outputs/segments.csv`.
 
@@ -516,11 +658,25 @@ Models evaluated:
 
 Ridge and Lasso hyperparameters were tuned using five-fold GridSearchCV.
 
-| Model | Best Alpha | CV R² | Test R² | MAE | RMSE |
+The alpha search range for both Ridge and Lasso was:
+
+`[0.001, 0.01, 0.1, 0.5, 1, 2, 3, 10, 30, 100]`
+
+Five-fold cross-validation with R2 scoring was used to select the best alpha.
+
+| Model | Best Alpha | CV R2 | Test R2 | MAE | RMSE |
 |---|---:|---:|---:|---:|---:|
 | Linear Regression | N/A | N/A | 0.993 | 20.16 | 24.70 |
 | Ridge Regression | 0.01 | 0.9941 | 0.993 | 20.16 | 24.70 |
 | Lasso Regression | 0.1 | 0.9941 | 0.993 | 20.11 | 24.65 |
+
+Lasso Regression assigned exactly zero coefficients to these features:
+
+- `tenure_months`
+- `hours_watched_per_week`
+- `channels_watched`
+
+This indicates that Lasso excluded these features from its final linear prediction equation through L1 regularization.
 
 Ridge Regression was selected for the revenue-at-risk calculation because it showed more stable coefficients in the presence of multicollinearity.
 
@@ -531,6 +687,8 @@ Coefficient stability was compared using five different 80% training-data subsam
 | Linear Regression | 1.9451 |
 | Ridge Regression | 0.8955 |
 
+The stability experiment used five random 80% samples of the training data, with random seeds 0, 1, 2, 3 and 4. StandardScaler and each regression model were refitted for every sample. The population standard deviation (`ddof=0`) of the standardized `hours_watched_per_week` coefficient was compared. Ridge Regression reduced coefficient variation from 1.9451 to 0.8955, showing greater coefficient stability under multicollinearity.
+
 Ridge showed lower coefficient variation than Linear Regression.
 
 ### Revenue at Risk
@@ -538,8 +696,7 @@ Ridge showed lower coefficient variation than Linear Regression.
 The tuned Ridge Regression model was used to predict next-cycle recharge for all 480 test subscribers.
 
 Revenue at risk was calculated as:
-
-`Revenue at Risk = Churn Probability × Predicted Next-Cycle Recharge`
+`Revenue at Risk = Churn Probability x Predicted Next-Cycle Recharge`
 
 The top 15 subscribers were selected by descending revenue at risk.
 
@@ -547,7 +704,7 @@ The top 15 subscribers were selected by descending revenue at risk.
 |---|---:|
 | Test subscribers evaluated | 480 |
 | Priority subscribers selected | 15 |
-| Total revenue at risk | ₹8,716.53 |
+| Total revenue at risk | INR8,716.53 |
 | Actual churners among top 15 | 12 |
 
 The spend model was trained using active subscribers but applied to all 480 test subscribers. Predictions for churned subscribers therefore represent estimates of potential next-cycle recharge value, not observed future recharge amounts.
@@ -556,12 +713,21 @@ Test-set outcomes are already known and are used here for illustrative retention
 
 The priority list is saved to `outputs/retention_priority.csv`.
 
+The `outputs/retention_priority.csv` file contains 15 records with these columns:
+
+- `subscriber_id`
+- `churn_probability`
+- `predicted_next_recharge_inr`
+- `revenue_at_risk_inr`
+- `segment_name`
+- `churned`
+
 ### Part C Outcome
 
 - Four subscriber segments identified.
-- Ridge Regression achieved a test R² of 0.993.
+- Ridge Regression achieved a test R2 of 0.993.
 - Ridge showed lower coefficient variation than Linear Regression.
-- ₹8,716.53 total revenue at risk among evaluated test subscribers.
+- INR8,716.53 total revenue at risk among evaluated test subscribers.
 - Top 15 subscribers prioritized, including 12 actual churners.
 
 
@@ -581,6 +747,16 @@ Five policy documents were used as the knowledge base:
 
 The documents were split into **13 chunks** and indexed in ChromaDB using the `ONNXMiniLM_L6_V2` embedding model with 384-dimensional embeddings.
 
+The chunking configuration used a chunk size of 400 characters with an overlap of 60 characters. Each chunk stores its source filename and chunk index as metadata.
+
+ChromaDB uses cosine distance. Similarity is calculated as `1 - cosine distance`, and the top three chunks are retrieved for each question.
+
+The answer-generation workflow uses a similarity rejection threshold of 0.32. If the highest retrieved similarity is below this threshold, the system returns the fallback response:
+
+`I couldn't find this information in the available policies.`
+
+For questions that pass the threshold, the retrieved policy chunks are supplied to the LLM as context. The system prompt instructs the assistant to answer only from the supplied policies and not invent policy details.
+
 RAG retrieval was evaluated using 16 questions:
 
 - 12 answerable questions
@@ -596,6 +772,33 @@ The evaluation results are saved in `outputs/rag_eval.csv`.
 
 The unanswerable questions were included to assess whether the system could distinguish unsupported questions from questions covered by the policy documents.
 
+The system also compares grounded and ungrounded answer generation:
+
+| Evaluation | Result |
+|---|---:|
+| Grounded factual accuracy | 12/12 (100%) |
+| Ungrounded factual accuracy | 0/12 (0%) |
+| Correct fallback for unanswerable questions | 4/4 (100%) |
+
+Grounded answers use retrieved policy context, whereas ungrounded answers are generated without policy context. This experiment demonstrates the importance of grounding answers in the approved policy documents.
+
+The detailed results are saved in `outputs/rag_grounding_eval.csv`.
+
+#### Chunk Size Comparison
+
+Two chunking configurations were evaluated using the same five policy documents and 12 answerable questions.
+
+| Configuration | Total chunks | Top-3 retrieval | Exact expected-fact matches |
+|---|---:|---:|---:|
+| 400 characters / 60 overlap | 13 | 12/12 (100%) | 12/12 (100%) |
+| 200 characters / 30 overlap | 25 | 12/12 (100%) | 8/12 (66.67%) |
+
+Smaller chunks retrieved the relevant policy documents, but four generated answers were incomplete or lacked the expected facts because character-based splitting can divide sentences and policy rules across chunks.
+
+Therefore, the 400/60 configuration was retained because it produced better factual completeness in this evaluation.
+
+The comparison results are saved in `outputs/rag_chunk_comparison.csv`.
+
 ### 10.2 Ticket Classification
 
 Support tickets were classified into relevant categories using zero-shot and few-shot classification approaches.
@@ -608,6 +811,25 @@ A total of 146 readable tickets were evaluated.
 | Few-shot | 142/146 | 97.26% |
 
 Few-shot classification improved performance by providing examples of the expected ticket categories.
+
+The weak zero-shot baseline produced 0 valid predictions out of 146 tickets because the generic prompt did not provide sufficient category guidance. The stronger zero-shot prompt produced 146 valid predictions, with 123 correct classifications (84.25%). Adding few-shot examples improved accuracy to 142/146 (97.26%).
+
+**Few-shot misclassification analysis:**
+
+Four tickets were misclassified:
+
+| Ticket ID | Actual Category | Predicted Category |
+|---|---|---|
+| T0041 | plan_change | billing |
+| T0094 | cancellation | signal |
+| T0110 | signal | cancellation |
+| T0136 | signal | cancellation |
+
+The errors mainly involved mixed customer intents, misleading keywords and negation. For example, T0110 and T0136 explicitly state that the subscriber does not want to cancel, but the model predicts cancellation because of the word "cancel".
+
+**Potential improvement:** Provide examples containing mixed intents and negative statements. Instruct the classifier to identify the customer's primary requested action, interpret negation correctly and distinguish the reason for a complaint from the requested service action.
+
+**Reasoning and token-cost consideration:** A short internal classification rationale may help distinguish ambiguous requests, but longer reasoning prompts increase token usage, response latency and API cost. A concise classification instruction with targeted examples is a more practical first improvement.
 
 The classification results were saved to `outputs/ticket_classification.csv`.
 
@@ -628,11 +850,55 @@ The latest extraction run produced:
 
 Pydantic validation was also tested with invalid values. For example, an urgency value of 9 was rejected by the validation rules.
 
+**Pydantic validation tests:**
+
+- The string urgency value `"3"` was successfully converted to integer `3`.
+- Urgency value `9` was rejected because the permitted range is 1–5.
+- Category `"refund"` was rejected because it is not among the permitted category values: `billing`, `signal`, `plan_change`, `cancellation` and `other`.
+
+**Extraction and retry analysis:**
+
+The extraction workflow used a maximum of two retries after the initial attempt.
+
+| Result | Tickets |
+|---|---:|
+| Successful on first attempt | 118 |
+| Successful after retry | 28 |
+| Requiring manual review | 4 |
+| Total tickets | 150 |
+
+There were 32 first-attempt failures:
+
+- 16 non-JSON responses: 12 prose responses and 4 unreadable ticket responses.
+- 16 schema-validation failures: 6 invalid urgency values and 10 invalid category values.
+
+The workflow also recovered from 23 rate-limit (HTTP 429) responses through the LLM client's retry mechanism.
+
+Additional extraction results:
+
+- 31 tickets were classified with `wants_refund = true`.
+- 75 records had a null subscriber ID.
+
+**Manual-review handling:** Records that still failed after the allowed retries, including unreadable tickets, were not treated as successful extractions. They were identified for manual review rather than accepting invalid structured data.
+
 ### 10.4 Retention Support Copilot
 
-The retention copilot combines churn-risk information, subscriber and recharge data, and retrieved policy information to generate structured retention briefs.
+The retention copilot generates structured, policy-informed retention recommendations for the top 15 subscribers in `outputs/retention_priority.csv`.
 
-The workflow generated retention briefs for the **top 15 priority subscribers**.
+The workflow performs the following steps:
+
+1. Loads the saved Random Forest churn model from `outputs/churn_model.joblib`.
+2. Recalculates churn probabilities using the same 16 input features and feature order used during model training.
+3. Assigns risk categories using the following thresholds:
+   - High: churn probability >= 0.40
+   - Medium: churn probability >= 0.20 and < 0.40
+   - Low: churn probability < 0.20
+4. Retrieves subscriber segment information from `outputs/segments.csv`.
+5. Uses SQLite to retrieve subscriber tenure and count failed recharges over the six-month period from 30 September 2025 to 31 March 2026.
+6. Loads the retention offers policy document and includes it in the LLM prompt.
+7. Validates the generated recommendation using a Pydantic `RetentionBrief` model. Invalid responses are retried up to two additional times.
+
+Each validated brief contains the subscriber ID, risk band, recommended action, policy source and eligibility note. Additional subscriber information, including churn probability, segment, recharge information and revenue at risk, is saved alongside the brief.
 
 The batch results are saved in:
 
@@ -642,19 +908,28 @@ An individual brief for subscriber `TP00798` is also saved in:
 
 `outputs/retention_brief_TP00798.json`
 
-The brief for TP00798 includes:
+The TP00798 example contains:
 
-- High churn risk.
-- Churn probability of approximately 0.818.
-- Predicted next-cycle recharge of approximately ₹973.55.
-- Revenue at risk of approximately ₹795.995.
-- Premium subscriber segment.
-- Three failed recharges in the available six-month period.
-- Suggested auto-renew setup call.
-- Suggested seven-day grace-period extension.
+- Churn probability: 0.8176 (81.76%).
+- Risk category: High.
+- Subscriber segment: Premium.
+- Tenure: 13 months.
+- Failed recharges: 3.
+- Predicted next-cycle recharge: approximately INR973.55.
+- Revenue at risk: approximately INR795.995.
+- Recommended action: auto-renew setup call and a seven-day grace extension.
 - Eligibility note requiring verification of the 180-day restriction and active-offer or coupon restrictions.
 
-The recommendations are decision-support suggestions and require verification against applicable policies and subscriber eligibility before action.
+**Execution results:**
+
+- Priority subscribers processed: 15.
+- Validated retention briefs: 15.
+- High-risk subscribers: 14.
+- Medium-risk subscribers: 1.
+- Low-risk subscribers: 0.
+- Unique subscriber records saved: 15.
+
+All 15 generated records were successfully parsed as JSON and contained the required fields. Recommendations are decision-support suggestions and require eligibility verification before implementation.
 
 ### 10.5 Part D Execution
 
@@ -664,7 +939,7 @@ Run the following scripts after completing Parts A, B and C:
 python src/part_d_rag.py
 python src/part_d_classification.py
 python src/part_d_extraction.py
-python src/copilot.py
+python copilot.py
 ```
 
 ### 10.6 Part D Outcome
@@ -710,17 +985,17 @@ The Tata Play Subscriber Retention & Support Copilot combines data engineering, 
 
 The project completed four major components:
 
-Part A – Data Foundation: Generated, cleaned, audited and stored synthetic subscriber and recharge data in SQLite.
+Part A - Data Foundation: Generated, cleaned, audited and stored synthetic subscriber and recharge data in SQLite.
 
-Part B – Churn Prediction: Developed and evaluated classification models, selecting Random Forest using validation business cost.
+Part B - Churn Prediction: Developed and evaluated classification models, selecting Random Forest using validation business cost.
 
-Part C – Segments, Spend Model and Revenue at Risk: Identified four subscriber segments, evaluated recharge prediction models and prioritized subscribers by revenue at risk.
+Part C - Segments, Spend Model and Revenue at Risk: Identified four subscriber segments, evaluated recharge prediction models and prioritized subscribers by revenue at risk.
 
-Part D – AI Support Copilot: Implemented policy retrieval, ticket classification, Pydantic-based extraction and structured retention recommendations.
+Part D - AI Support Copilot: Implemented policy retrieval, ticket classification, Pydantic-based extraction and structured retention recommendations.
 
-The selected Random Forest model achieved 80.00% test accuracy, 71.84% test recall, a 0.607 test F1-score and ₹54,900 test business cost.
+The selected Random Forest model achieved 80.00% test accuracy, 71.84% test recall, a 0.607 test F1-score and INR54,900 test business cost.
 
-The Part C analysis identified ₹8,716.53 in illustrative revenue at risk among the evaluated test subscribers.
+The Part C analysis identified INR8,716.53 in illustrative revenue at risk among the evaluated test subscribers.
 
 The Part D workflow achieved 100% ChromaDB top-three retrieval on answerable evaluation questions and 97.26% few-shot ticket classification accuracy on readable tickets.
 

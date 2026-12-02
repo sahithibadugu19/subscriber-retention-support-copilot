@@ -1,82 +1,49 @@
 
 """preprocess.py
 
-Create preprocessing pipeline for numerical
-and categorical features.
+Verify the shared preprocessing pipeline for numerical
+and categorical features using training data only.
 """
 
-import pandas as pd
+import sys
 from pathlib import Path
 
-from sklearn.compose import ColumnTransformer
-from sklearn.impute import SimpleImputer
-from sklearn.preprocessing import StandardScaler, OneHotEncoder
-from sklearn.pipeline import Pipeline
-
-
-# 1. Define feature columns
-
-NUMERIC_FEATURES = [
-    "tenure_months",
-    "age",
-    "add_on_count",
-    "monthly_recharge_inr",
-    "hours_watched_per_week",
-    "hd_hours_per_week",
-    "sports_hours_per_week",
-    "channels_watched",
-    "support_calls_90d",
-    "n_success_6m",
-    "n_failed_6m",
-    "recency_days"
-]
-
-CATEGORICAL_FEATURES = [
-    "city",
-    "plan_id",
-    "payment_mode",
-    "auto_renew"
-]
-
-
-# 2. Numerical preprocessing
-
-numeric_pipeline = Pipeline(steps=[
-    ("imputer", SimpleImputer(strategy="median")),
-    ("scaler", StandardScaler())
-])
-
-
-# 3. Categorical preprocessing
-
-categorical_pipeline = Pipeline(steps=[
-    ("imputer", SimpleImputer(strategy="most_frequent")),
-    ("encoder", OneHotEncoder(handle_unknown="ignore"))
-])
-
-
-# 4. Combine both pipelines
-
-preprocessor = ColumnTransformer(transformers=[
-    ("numeric", numeric_pipeline, NUMERIC_FEATURES),
-    ("categorical", categorical_pipeline, CATEGORICAL_FEATURES)
-])
-
-
-# 5. Verify preprocessing using training data only
+import pandas as pd
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from features import create_preprocessor
+
+
+# 1. Define project paths
+
 DATA_DIR = PROJECT_ROOT / "data" / "processed"
+
+
+# 2. Load training data only
 
 X_train = pd.read_csv(DATA_DIR / "X_train.csv")
 
+
+# 3. Create and fit shared preprocessing pipeline
+
+preprocessor = create_preprocessor()
+
 X_train_transformed = preprocessor.fit_transform(X_train)
 
-# Convert sparse output to dense only for checking missing values.
+
+# 4. Convert sparse output to dense for verification
+
 if hasattr(X_train_transformed, "toarray"):
     transformed_array = X_train_transformed.toarray()
 else:
     transformed_array = X_train_transformed
+
+
+# 5. Display preprocessing results
 
 print("========== PREPROCESSING RESULTS ==========")
 
