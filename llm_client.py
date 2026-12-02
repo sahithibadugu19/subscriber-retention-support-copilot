@@ -1,4 +1,4 @@
-"""Reliable client for the offline mock LLM and optional live API."""
+﻿"""Reliable client for the offline mock LLM and optional live API."""
 
 import os
 import time
@@ -10,9 +10,20 @@ BASE_DELAY = 0.05
 MODEL = "openai/gpt-4o-mini"
 LIVE_URL = mock_llm.URL
 
+# Number of HTTP 429 responses successfully recovered.
+recovered_429_count = 0
+
+
+def reset_recovered_429_count():
+    """Reset the recovered rate-limit counter."""
+    global recovered_429_count
+    recovered_429_count = 0
+
 
 def call_llm(messages, temperature=0.0, max_tokens=300):
     """Send chat messages and retry rate-limited requests."""
+
+    global recovered_429_count
 
     payload = {
         "model": MODEL,
@@ -38,13 +49,15 @@ def call_llm(messages, temperature=0.0, max_tokens=300):
         headers["Authorization"] = f"Bearer {api_key}"
 
         import requests
-
         post_function = requests.post
     else:
         headers["Authorization"] = "Bearer offline-test-token"
         post_function = mock_llm.post
 
+    rate_limits_encountered = 0
+
     for retry_number in range(4):
+
         if live_mode:
             response = post_function(
                 LIVE_URL,
@@ -60,6 +73,9 @@ def call_llm(messages, temperature=0.0, max_tokens=300):
             )
 
         if response.status_code == 200:
+            if rate_limits_encountered:
+                recovered_429_count += rate_limits_encountered
+
             result = response.json()
             choice = result["choices"][0]
 
@@ -73,6 +89,8 @@ def call_llm(messages, temperature=0.0, max_tokens=300):
             return choice["message"]["content"]
 
         if response.status_code == 429:
+            rate_limits_encountered += 1
+
             if retry_number < 3:
                 delay = BASE_DELAY * (2 ** retry_number)
                 time.sleep(delay)

@@ -161,8 +161,33 @@ Data quality checks covered:
 
 Cleaned datasets were stored under `data/clean/`.
 
-Missing values were not artificially filled during the initial Part A cleaning process.
+#### Detailed Cleaning Rules
 
+**Subscriber Data**
+
+1. Removed 15 exact duplicate rows, reducing the dataset from 2,415 to 2,400 records.
+2. Converted age values to numeric format. Ages outside the valid range of 10–100 were replaced with missing values (NaN).
+3. Standardized city names by removing extra spaces and normalizing capitalization.
+4. Applied city mappings: Bangalore → Bengaluru, Bombay → Mumbai, Madras → Chennai, Calcutta → Kolkata, New Delhi → Delhi and Hyd → Hyderabad.
+5. Standardized auto-renew values by trimming spaces, normalizing capitalization and mapping Y/N to Yes/No.
+6. Preserved missing age and payment mode values without imputation.
+
+**Recharge Data**
+
+1. Removed 60 exact duplicate rows.
+2. Removed 10 recharge records belonging to subscriber IDs not present in the cleaned subscriber dataset.
+3. Converted recharge amounts to numeric values.
+4. Rebuilt 364 non-numeric recharge amounts using the corresponding subscriber's monthly recharge amount.
+5. Standardized recharge status values by removing extra spaces and converting them to lowercase.
+6. Converted recharge dates into datetime format.
+
+**Plans Data**
+
+The original plans dataset was copied to `data/clean/plans.csv` without modification.
+
+No missing values were artificially imputed during Part A cleaning.
+
+Missing values were preserved during Part A cleaning. No imputation was performed at this stage. Imputation was handled later in Part B after splitting the data into training, validation and test sets to prevent data leakage.
 ### Detailed Data Quality Results
 
 **Subscriber data**
@@ -183,6 +208,35 @@ After cleaning:
 - Missing payment mode values: 114
 - Auto-renew values standardized to No (1,355) and Yes (1,045).
 
+#### City Standardization
+
+City names were standardized by removing extra spaces and applying
+case-insensitive normalization. The following mappings were applied:
+
+| Original City Name | Standardized City Name |
+|---|---|
+| Bangalore | Bengaluru |
+| Bombay | Mumbai |
+| Madras | Chennai |
+| Calcutta | Kolkata |
+| New Delhi | Delhi |
+| Hyd | Hyderabad |
+
+Final subscriber count by city:
+
+| City | Subscribers |
+|---|---:|
+| Mumbai | 524 |
+| Delhi | 436 |
+| Chennai | 391 |
+| Bengaluru | 386 |
+| Hyderabad | 262 |
+| Pune | 245 |
+| Kolkata | 156 |
+| **Total** | **2,400** |
+
+After cleaning, 514 subscribers were identified as churned,
+representing 21.42% of the cleaned subscriber dataset.
 **Recharge data**
 
 - Initial rows: 13,055
@@ -198,6 +252,43 @@ Final recharge status counts:
 - Pending: 121
 
 Successful recharge revenue: INR 6,457,573.
+
+#### Raw Subscribers — Column-wise Audit
+
+Dataset shape: **2,415 rows × 17 columns**
+
+| Column | Data Type | Missing Count | Missing Percentage |
+|---|---|---:|---:|
+| subscriber_id | str | 0 | 0.00% |
+| city | str | 0 | 0.00% |
+| plan_id | str | 0 | 0.00% |
+| tenure_months | int64 | 0 | 0.00% |
+| age | float64 | 99 | 4.10% |
+| payment_mode | str | 116 | 4.80% |
+| auto_renew | str | 0 | 0.00% |
+| add_on_count | int64 | 0 | 0.00% |
+| monthly_recharge_inr | int64 | 0 | 0.00% |
+| hours_watched_per_week | float64 | 0 | 0.00% |
+| hd_hours_per_week | float64 | 0 | 0.00% |
+| sports_hours_per_week | float64 | 0 | 0.00% |
+| channels_watched | int64 | 0 | 0.00% |
+| support_calls_90d | int64 | 0 | 0.00% |
+| closure_request_logged | str | 0 | 0.00% |
+| next_cycle_recharge_inr | float64 | 516 | 21.37% |
+| churned | int64 | 0 | 0.00% |
+
+#### Raw Recharges — Column-wise Audit
+
+Dataset shape: **13,055 rows × 6 columns**
+
+| Column | Data Type | Missing Count | Missing Percentage |
+|---|---|---:|---:|
+| recharge_id | str | 0 | 0.00% |
+| subscriber_id | str | 0 | 0.00% |
+| recharge_date | str | 0 | 0.00% |
+| amount_inr | str | 0 | 0.00% |
+| status | str | 0 | 0.00% |
+| channel | str | 0 | 0.00% |
 
 ### SQLite Database
 
@@ -274,6 +365,14 @@ For Kolkata, the top four rows were:
 
 For subscriber `TP00010`, the query returned five successful recharge records. The final cumulative recharge amount was INR 2,490.
 
+| Recharge ID | Recharge Date | Amount (INR) | Running Total (INR) |
+|---|---|---:|---:|
+| R000053 | 2025-10-15 | 498 | 498 |
+| R000055 | 2025-12-15 | 498 | 996 |
+| R000056 | 2026-01-15 | 498 | 1494 |
+| R000057 | 2026-02-15 | 498 | 1992 |
+| R000058 | 2026-03-13 | 498 | 2490 |
+
 ### Part A Outcome
 
 The project established a cleaned and structured data foundation for subsequent machine learning and support automation stages.
@@ -347,6 +446,20 @@ A leakage experiment using Random Forest demonstrated unusually high performance
 
 The leakage columns artificially inflated model performance because they contained information related to the target or future events. Removing them produced a more realistic estimate of predictive performance.
 They were excluded from subsequent models because they reveal cancellation-related or future information unavailable at prediction time.
+
+#### Shared Feature Engineering
+
+Recharge-related feature engineering is implemented in the shared root-level `features.py` module through the `build_recharge_features()` function.
+
+Both Part B (`src/build_features.py`) and Part D (`copilot.py`) import and use this same function to calculate:
+
+- `n_success_6m`
+- `n_failed_6m`
+- `recency_days`
+
+The reference date is fixed at 2026-03-31 to ensure consistent six-month feature calculations across both workflows. Subscribers without successful recharges retain missing `recency_days` values, while missing recharge counts are represented as zero.
+
+The shared implementation was verified against the original modelling table: all three recharge features matched exactly across all 2,400 subscribers, with 76 missing recency values.
 
 ### Dataset Splitting
 
@@ -611,6 +724,11 @@ A new subscriber with tenure of 4 months, 15 weekly viewing hours and a monthly 
 
 All 2,400 subscriber assignments were saved to `outputs/segments.csv`.
 
+Segment IDs are arbitrary labels assigned by K-Means and have no
+inherent ranking or order. The `churned` column was used only to
+calculate and describe segment churn rates; it was not included in
+the clustering features.
+
 ### Collinearity Analysis
 
 The following viewing-related features were analyzed:
@@ -691,6 +809,11 @@ The stability experiment used five random 80% samples of the training data, with
 
 Ridge showed lower coefficient variation than Linear Regression.
 
+Lasso uses L1 regularization, which can shrink less useful coefficients
+to exactly zero. When features are highly correlated, it may retain one
+feature and eliminate another redundant feature without losing much
+predictive information.
+
 ### Revenue at Risk
 
 The tuned Ridge Regression model was used to predict next-cycle recharge for all 480 test subscribers.
@@ -734,6 +857,30 @@ The `outputs/retention_priority.csv` file contains 15 records with these columns
 ## Part D
 
 Part D extends the project with an AI-powered customer support workflow using Retrieval-Augmented Generation (RAG), ticket classification, structured information extraction and a retention copilot.
+### 10.0 LLM Client and API Reliability
+
+The project uses a reusable LLM client implemented in `llm_client.py` to communicate with an OpenRouter-compatible chat completion API.
+
+**Key features:**
+
+- Supports deterministic offline testing through a mock LLM client.
+- Supports live API requests using the `OPENROUTER_API_KEY` environment variable.
+- Uses `openai/gpt-4o-mini` as the configured model.
+- Handles HTTP errors, including authentication and invalid endpoint responses.
+- Retries HTTP 429 rate-limit responses with exponential backoff.
+- Warns when the generated response is truncated because of the token limit.
+
+**Reliability evaluation:**
+
+| Metric | Result |
+|---|---:|
+| Successful LLM calls | 30 |
+| Total HTTP requests | 33 |
+| Recovered HTTP 429 responses | 3 |
+
+Three rate-limited requests were successfully recovered through retries. Authentication and invalid endpoint tests also verified HTTP 401 and HTTP 404 handling.
+
+The client supports offline evaluation without requiring live API credentials. Live API usage requires a valid OpenRouter API key and may incur API costs.
 
 ### 10.1 Policy Document Retrieval using RAG
 
@@ -753,7 +900,7 @@ ChromaDB uses cosine distance. Similarity is calculated as `1 - cosine distance`
 
 The answer-generation workflow uses a similarity rejection threshold of 0.32. If the highest retrieved similarity is below this threshold, the system returns the fallback response:
 
-`I couldn't find this information in the available policies.`
+`I don't have enough information to answer that.`
 
 For questions that pass the threshold, the retrieved policy chunks are supplied to the LLM as context. The system prompt instructs the assistant to answer only from the supplied policies and not invent policy details.
 
@@ -895,8 +1042,15 @@ The workflow performs the following steps:
    - Low: churn probability < 0.20
 4. Retrieves subscriber segment information from `outputs/segments.csv`.
 5. Uses SQLite to retrieve subscriber tenure and count failed recharges over the six-month period from 30 September 2025 to 31 March 2026.
-6. Loads the retention offers policy document and includes it in the LLM prompt.
+6. Retrieves the top three relevant chunks from the retention offers policy using ChromaDB and includes them as policy context in the LLM prompt.
 7. Validates the generated recommendation using a Pydantic `RetentionBrief` model. Invalid responses are retried up to two additional times.
+
+**Data consistency and validation checks:**
+
+- Uses the shared `build_recharge_features()` function to maintain consistency with Part B.
+- Recalculates churn probabilities and verifies them against the saved priority list.
+- Checks SQLite tenure and failed-recharge counts against the shared feature-engineering results.
+- Validates generated retention briefs using Pydantic, with up to two retries for invalid responses.
 
 Each validated brief contains the subscriber ID, risk band, recommended action, policy source and eligibility note. Additional subscriber information, including churn probability, segment, recharge information and revenue at risk, is saved alongside the brief.
 

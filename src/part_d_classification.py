@@ -1,18 +1,15 @@
-
-"""Ticket classification using zero-shot and few-shot prompting."""
+﻿"""Ticket classification using zero-shot and few-shot prompting."""
 
 import os
 import sys
-import re
 import pandas as pd
 
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import StrOutputParser
 
-# Allow importing llm_client.py from the src folder
+# Import the Part D LLM client.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-
-from llm_client import call_llm
+import llm_client
 
 # Project paths
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -25,23 +22,28 @@ CATEGORIES = ["billing", "signal", "plan_change", "cancellation"]
 
 
 def llm_function(prompt_value):
-    """Convert LangChain messages and send them to the LLM client."""   
+    """Convert LangChain messages and send them to the LLM client."""
 
-    langchain_messages = prompt_value.to_messages()
     messages = []
 
-    for message in langchain_messages:
-        role = "assistant" if message.type == "ai" else message.type
+    for message in prompt_value.to_messages():
+        role = message.type
 
         if role == "human":
             role = "user"
+        elif role == "ai":
+            role = "assistant"
 
         messages.append({
             "role": role,
             "content": message.content
         })
 
-    return call_llm(messages, temperature=0, max_tokens=100)
+    return llm_client.call_llm(
+        messages,
+        temperature=0,
+        max_tokens=100
+    )
 
 
 def build_few_shot_examples(examples):
@@ -60,7 +62,7 @@ def build_few_shot_examples(examples):
 
 # Weak zero-shot prompt
 weak_prompt = ChatPromptTemplate.from_messages([
-    ("system", "Classify the customer support ticket. Return only one category."),
+    ("system", "TICKET CLASSIFIER. Classify the ticket."),
     ("human", "Ticket: {ticket}")
 ])
 
@@ -69,64 +71,59 @@ weak_prompt = ChatPromptTemplate.from_messages([
 strong_prompt = ChatPromptTemplate.from_messages([
     (
         "system",
-        """You are a TICKET CLASSIFIER for Tata Play customer support.
+        """TICKET CLASSIFIER.
 
-Classify each ticket into exactly one of these categories:
+You classify Tata Play customer support tickets.
 
-- billing: Payment failures, recharge issues, incorrect charges, refunds.
+Choose exactly one of these labels:
+- billing: Payment failures, recharge issues, incorrect charges or refunds.
 - signal: No signal, picture problems, freezing, pixelation or set-top box errors.
 - plan_change: Upgrading, downgrading, adding or removing packs.
-- cancellation: Closing, stopping or disconnecting the subscription.
+- cancellation: Closing, stopping or disconnecting a subscription.
 
-Read the customer's main intention carefully.
-Return only the label in lowercase.
+Identify the customer's main intention.
+Do not create new labels.
+Reply with only the label in lowercase.
 Do not include explanations or additional text."""
     ),
     ("human", "Ticket: {ticket}")
 ])
 
+
 # Few-shot prompt
 few_shot_prompt = ChatPromptTemplate.from_messages([
     (
         "system",
-        """You are a TICKET CLASSIFIER for Tata Play customer support.
+        """TICKET CLASSIFIER.
 
-Use the following labelled examples to understand the categories:
+Use these labelled examples to understand the categories:
 
 {examples}
 
-Classify the new ticket into exactly one category:
-billing, signal, plan_change, or cancellation.
+Classify the new Tata Play support ticket into exactly one of:
+billing, signal, plan_change, cancellation.
 
-Return only the label in lowercase."""
+Do not create new labels.
+Reply with only the label in lowercase.
+Do not include explanations or additional text."""
     ),
     ("human", "Ticket: {ticket}")
 ])
 
 
-# Create LangChain pipelines
+# Create LangChain LCEL pipelines
 weak_chain = weak_prompt | llm_function | StrOutputParser()
-
 strong_chain = strong_prompt | llm_function | StrOutputParser()
-
 few_shot_chain = few_shot_prompt | llm_function | StrOutputParser()
 
 
 def clean_prediction(response):
-    """Extract and validate a category from the LLM response."""
+    """Accept only an exact valid category label."""
 
-    prediction = response.strip().lower()
-    prediction = prediction.replace("`", "")
-    prediction = prediction.replace('"', "")
-    prediction = prediction.replace("'", "")
+    prediction = str(response).strip().lower()
 
-    match = re.search(
-        r"\b(billing|signal|plan_change|cancellation)\b",
-        prediction
-    )
-
-    if match:
-        return match.group(1)
+    if prediction in CATEGORIES:
+        return prediction
 
     return "invalid"
 
@@ -143,16 +140,43 @@ def calculate_accuracy(results):
     ).sum()
 
     total = len(results)
-
     accuracy = (correct / total) * 100 if total else 0
 
     return len(valid_results), correct, accuracy
+
+
+def evaluate_predictions(method_name, predictions, tickets):
+    """Display evaluation and recovered rate limits for one experiment."""
+
+    evaluation = pd.DataFrame({
+        "prediction": predictions,
+        "true_category": tickets["true_category"].values
+    })
+
+    valid, correct, accuracy = calculate_accuracy(evaluation)
+
+    print(f"\n{method_name}")
+    print("Valid predictions:", valid)
+    print("Correct predictions:", correct)
+    print(f"Accuracy: {accuracy:.2f}%")
+    print(
+        "Recovered 429 responses:",
+        llm_client.recovered_429_count
+    )
+
+
+def reset_experiment(mock_llm):
+    """Reset mock request count and rate-limit counter."""
+
+    mock_llm.reset()
+    llm_client.reset_recovered_429_count()
+
+
 def run_classification():
     """Run weak zero-shot, strong zero-shot and few-shot classification."""
 
     import mock_llm
 
-    # Load datasets
     tickets = pd.read_csv(TICKETS_PATH)
     examples = pd.read_csv(FEW_SHOT_PATH)
 
@@ -163,12 +187,11 @@ def run_classification():
 
     print("Readable tickets:", len(tickets))
 
-    # Format few-shot examples
     example_text = build_few_shot_examples(examples)
 
-    # Run weak zero-shot classification
+    # Weak zero-shot
     print("\nRunning weak zero-shot classification...")
-    mock_llm.reset()
+    reset_experiment(mock_llm)
 
     weak_predictions = []
 
@@ -176,19 +199,31 @@ def run_classification():
         response = weak_chain.invoke({"ticket": ticket})
         weak_predictions.append(clean_prediction(response))
 
-    # Run strong zero-shot classification
-    print("Running strong zero-shot classification...")
-    mock_llm.reset()
+    evaluate_predictions(
+        "Weak zero-shot",
+        weak_predictions,
+        tickets
+    )
 
-    strong_predictions = []
+    # Strong zero-shot
+    print("\nRunning strong zero-shot classification...")
+    reset_experiment(mock_llm)
+
+    zero_shot_predictions = []
 
     for ticket in tickets["text"]:
         response = strong_chain.invoke({"ticket": ticket})
-        strong_predictions.append(clean_prediction(response))
+        zero_shot_predictions.append(clean_prediction(response))
 
-    # Run few-shot classification
-    print("Running few-shot classification...")
-    mock_llm.reset()
+    evaluate_predictions(
+        "Strong zero-shot",
+        zero_shot_predictions,
+        tickets
+    )
+
+    # Few-shot
+    print("\nRunning few-shot classification...")
+    reset_experiment(mock_llm)
 
     few_shot_predictions = []
 
@@ -199,35 +234,23 @@ def run_classification():
         })
         few_shot_predictions.append(clean_prediction(response))
 
-    # Store predictions
-    tickets["weak_prediction"] = weak_predictions
-    tickets["strong_prediction"] = strong_predictions
-    tickets["few_shot_prediction"] = few_shot_predictions
+    evaluate_predictions(
+        "Few-shot",
+        few_shot_predictions,
+        tickets
+    )
 
-    # Create output directory
+    # Save exactly the required output columns
+    output = tickets[["ticket_id", "true_category"]].copy()
+    output["zero_shot"] = zero_shot_predictions
+    output["few_shot"] = few_shot_predictions
+
     os.makedirs(os.path.dirname(OUTPUT_PATH), exist_ok=True)
-
-    # Save results
-    tickets.to_csv(OUTPUT_PATH, index=False)
-
-    # Display evaluation results
-    for method in [
-        "weak_prediction",
-        "strong_prediction",
-        "few_shot_prediction"
-    ]:
-        evaluation = tickets.rename(
-            columns={method: "prediction"}
-        )
-
-        valid, correct, accuracy = calculate_accuracy(evaluation)
-
-        print(f"\n{method}")
-        print("Valid predictions:", valid)
-        print("Correct predictions:", correct)
-        print(f"Accuracy: {accuracy:.2f}%")
+    output.to_csv(OUTPUT_PATH, index=False)
 
     print("\nResults saved to:", OUTPUT_PATH)
+    print("Output rows:", len(output))
+    print("Output columns:", list(output.columns))
 
 
 if __name__ == "__main__":

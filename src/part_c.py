@@ -272,7 +272,7 @@ print("\nLasso Coefficients:")
 print(lasso_coefficients.round(4).to_string(index=False))
 
 zero_features = lasso_coefficients[
-    np.isclose(lasso_coefficients["Coefficient"], 0, atol=1e-6)
+    lasso_coefficients["Coefficient"] == 0.0
 ]["Feature"].tolist()
 
 print("\nFeatures with Zero Coefficients:")
@@ -411,6 +411,8 @@ assert list(segments_check.columns) == [
 
 # Check retention priority output
 assert len(priority_check) == 15
+# At least 9 of the top 15 subscribers must have churned
+assert priority_check["churned"].sum() >= 9
 assert list(priority_check.columns) == [
     "subscriber_id",
     "churn_probability",

@@ -1,4 +1,4 @@
-
+﻿
 """RAG policy assistant: load, chunk, retrieve, and evaluate policy documents."""
 
 import os
@@ -123,7 +123,7 @@ def answer_policy_question(collection, question):
     if not retrieved_chunks or max(
         chunk["similarity"] for chunk in retrieved_chunks
     ) < 0.32:
-        return "I couldn't find this information in the available policies."
+        return "I don't have enough information to answer that."
 
     print("\nRetrieved Policy Chunks:")
 
@@ -134,7 +134,7 @@ def answer_policy_question(collection, question):
         )
 
     context = "\n\n".join(
-        chunk["text"] for chunk in retrieved_chunks
+        f"[{chunk['source']}]\n{chunk['text']}" for chunk in retrieved_chunks
     )
 
     messages = [
@@ -152,7 +152,7 @@ def answer_policy_question(collection, question):
         {
             "role": "user",
             "content": (
-                f"CONTEXT:\n{context}\n"
+                f"CONTEXT:\n{context}\n\n"
                 f"QUESTION:\n{question}"
             )
         }
@@ -302,7 +302,7 @@ def evaluate_grounding(collection):
             ungrounded_match = False
             fallback_match = (
                 grounded_answer
-                == "I couldn't find this information in the available policies."
+                == "I don't have enough information to answer that."
             )
             fallback_correct += int(fallback_match)
 
@@ -426,3 +426,6 @@ if __name__ == "__main__":
 
     print("\nUnanswerable Question:", question2)
     print("Assistant Answer:", answer2)
+
+
+

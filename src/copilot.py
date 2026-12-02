@@ -6,29 +6,44 @@ import sys
 import json
 import pandas as pd
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SRC_DIR = os.path.dirname(os.path.abspath(__file__))
 
+sys.path.insert(0, ROOT)
+sys.path.insert(0, SRC_DIR)
+
+from features import build_recharge_features
 from llm_client import call_llm
 
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUTPUT_DIR = os.path.join(ROOT, "outputs")
 
 
 def load_data():
-    """Load all required datasets."""
+    """Load cleaned datasets and build shared recharge features."""
 
     subscribers = pd.read_csv(
-        os.path.join(ROOT, "data", "raw", "subscribers.csv")
+        os.path.join(ROOT, "data", "clean", "subscribers.csv")
     )
+
+    recharges = pd.read_csv(
+        os.path.join(ROOT, "data", "clean", "recharges.csv")
+    )
+
+    # Use the exact same feature engineering function as Part B.
+    subscribers = build_recharge_features(
+        subscribers,
+        recharges,
+        reference_date="2026-03-31",
+    )
+
     priority = pd.read_csv(
         os.path.join(OUTPUT_DIR, "retention_priority.csv")
     )
+
+    # Keep the existing plan data source unchanged.
     plans = pd.read_csv(
         os.path.join(ROOT, "data", "raw", "plans.csv")
-    )
-    recharges = pd.read_csv(
-        os.path.join(ROOT, "data", "raw", "recharges.csv")
     )
 
     return subscribers, priority, plans, recharges
@@ -42,6 +57,7 @@ def get_subscriber_details(subscriber_id):
     subscriber = subscribers[
         subscribers["subscriber_id"] == subscriber_id
     ]
+
     risk = priority[
         priority["subscriber_id"] == subscriber_id
     ]
@@ -78,26 +94,18 @@ def get_risk_band(churn_probability):
 
 
 def count_failed_recharges(subscriber_id):
-    """Count failed recharges in the available six-month period."""
+    """Get failed recharge count from shared feature engineering."""
 
-    _, _, _, recharges = load_data()
+    subscribers, _, _, _ = load_data()
 
-    recharges["recharge_date"] = pd.to_datetime(
-        recharges["recharge_date"]
-    )
-    recharges["status"] = recharges["status"].str.lower()
-
-    end_date = recharges["recharge_date"].max()
-    start_date = end_date - pd.DateOffset(months=6)
-
-    subscriber_recharges = recharges[
-        (recharges["subscriber_id"] == subscriber_id)
-        & (recharges["recharge_date"] >= start_date)
-        & (recharges["recharge_date"] <= end_date)
-        & (recharges["status"] == "failed")
+    subscriber = subscribers[
+        subscribers["subscriber_id"] == subscriber_id
     ]
 
-    return len(subscriber_recharges)
+    if subscriber.empty:
+        return 0
+
+    return int(subscriber.iloc[0]["n_failed_6m"])
 
 
 def load_retention_policy():
@@ -148,7 +156,9 @@ def generate_retention_brief(subscriber_id):
     if details is None:
         return "Subscriber not found in retention priority data."
 
-    failed_count = count_failed_recharges(subscriber_id)
+    failed_count = int(
+        details["subscriber"]["n_failed_6m"]
+    )
 
     prompt = build_retention_prompt(details, failed_count)
 

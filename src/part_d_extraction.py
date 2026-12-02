@@ -1,5 +1,4 @@
-
-"""Structured ticket information extraction using Pydantic."""
+﻿"""Structured ticket information extraction using Pydantic."""
 
 import os
 import sys
@@ -12,12 +11,10 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import PydanticOutputParser
 from langchain_core.exceptions import OutputParserException
 
-# Allow importing llm_client.py
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from llm_client import call_llm
+import llm_client
 
-# Project paths
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 TICKETS_PATH = os.path.join(ROOT, "data", "raw", "tickets.csv")
@@ -36,7 +33,7 @@ class TicketRecord(BaseModel):
 
 
 def test_pydantic_validation():
-    """Test valid data and demonstrate Pydantic validation errors."""
+    """Demonstrate Pydantic validation and type coercion."""
 
     print("\n--- Pydantic Validation Tests ---")
 
@@ -47,9 +44,8 @@ def test_pydantic_validation():
         wants_refund=True
     )
 
-    print("\nValid record:")
-    print(record)
-    print("\nConverted urgency type:", type(record.urgency))
+    print("Valid record:", record)
+    print("Converted urgency type:", type(record.urgency))
 
     try:
         TicketRecord(
@@ -59,7 +55,7 @@ def test_pydantic_validation():
             wants_refund=True
         )
     except ValidationError as error:
-        print("\nInvalid urgency error:")
+        print("\nInvalid urgency rejected:")
         print(error)
 
     try:
@@ -70,15 +66,13 @@ def test_pydantic_validation():
             wants_refund=True
         )
     except ValidationError as error:
-        print("\nInvalid category error:")
+        print("\nInvalid category rejected:")
         print(error)
 
 
-# Create Pydantic output parser
 parser = PydanticOutputParser(pydantic_object=TicketRecord)
 
 
-# Create extraction prompt
 extraction_prompt = ChatPromptTemplate.from_messages([
     (
         "system",
@@ -102,48 +96,54 @@ Return valid JSON only.
 
 
 def llm_function(prompt_value):
-    """Convert LangChain messages and send them to the LLM client."""
-
-    langchain_messages = prompt_value.to_messages()
-    messages = []
-
-    for message in langchain_messages:
-        role = "assistant" if message.type == "ai" else message.type
-
-        if role == "human":
-            role = "user"
-
-        messages.append({
-            "role": role,
-            "content": message.content
-        })
-
-    return call_llm(messages, temperature=0, max_tokens=300)
-
-
-# Create extraction pipeline
-extraction_chain = extraction_prompt | llm_function | parser
-
-def extract_ticket_with_retry(ticket_text):
-    """Extract ticket information and retry validation failures twice."""
-
-    prompt_value = extraction_prompt.invoke({"ticket": ticket_text})
+    """Convert LangChain messages and call the LLM client."""
 
     messages = []
 
     for message in prompt_value.to_messages():
-        role = "assistant" if message.type == "ai" else message.type
+        role = message.type
 
         if role == "human":
             role = "user"
+        elif role == "ai":
+            role = "assistant"
 
         messages.append({
             "role": role,
             "content": message.content
         })
 
-    for attempt in range(3):
-        response = call_llm(
+    return llm_client.call_llm(
+        messages,
+        temperature=0,
+        max_tokens=300
+    )
+
+
+extraction_chain = extraction_prompt | llm_function | parser
+
+
+def extract_ticket_with_retry(ticket_text):
+    """Try extraction initially and retry validation failures twice."""
+
+    prompt_value = extraction_prompt.invoke({"ticket": ticket_text})
+    messages = []
+
+    for message in prompt_value.to_messages():
+        role = message.type
+
+        if role == "human":
+            role = "user"
+        elif role == "ai":
+            role = "assistant"
+
+        messages.append({
+            "role": role,
+            "content": message.content
+        })
+
+    for attempt in range(1, 4):
+        response = llm_client.call_llm(
             messages,
             temperature=0,
             max_tokens=300
@@ -154,8 +154,7 @@ def extract_ticket_with_retry(ticket_text):
             return record, attempt
 
         except (OutputParserException, ValidationError) as error:
-            if attempt == 2:
-                print("Extraction failed after 3 attempts.")
+            if attempt == 3:
                 return None, attempt
 
             messages.append({
@@ -168,16 +167,16 @@ def extract_ticket_with_retry(ticket_text):
                 "content": f"VALIDATION ERROR: {error}"
             })
 
-    return None, 2
+    return None, 3
 
 
 def run_extraction():
-    """Extract all tickets, retry failures and save JSONL results."""
+    """Extract all tickets, retry failures and save nested JSONL results."""
 
     import mock_llm
 
-    # Reset mock before the independent extraction run
     mock_llm.reset()
+    llm_client.reset_recovered_429_count()
 
     tickets = pd.read_csv(TICKETS_PATH)
 
@@ -186,93 +185,64 @@ def run_extraction():
     retry_success = 0
     manual_review = 0
 
-    print("\nStarting extraction for all tickets...")
+    print("\nStarting extraction...")
     print("Total tickets:", len(tickets))
 
     for _, ticket in tickets.iterrows():
 
         ticket_id = ticket["ticket_id"]
-        ticket_text = str(ticket["text"]).strip()
+
+        if pd.isna(ticket["text"]):
+            ticket_text = ""
+        else:
+            ticket_text = str(ticket["text"]).strip()
 
         print(f"Processing {ticket_id}...")
 
-        # Handle unreadable tickets
-        if ticket_text == "..." or ticket_text.lower() == "nan":
-            results.append({
-                "ticket_id": ticket_id,
-                "subscriber_id": None,
-                "category": None,
-                "urgency": None,
-                "wants_refund": None,
-                "status": "manual_review"
-            })
-
-            manual_review += 1
-            continue
-
-        # Extract and validate
-        record, attempt = extract_ticket_with_retry(ticket_text)
+        # Even unreadable tickets are sent through all retry attempts.
+        record, attempts = extract_ticket_with_retry(ticket_text)
 
         if record is None:
-            results.append({
-                "ticket_id": ticket_id,
-                "subscriber_id": None,
-                "category": None,
-                "urgency": None,
-                "wants_refund": None,
-                "status": "manual_review"
-            })
-
+            status = "manual_review"
+            record_data = None
             manual_review += 1
-            continue
 
-        if attempt == 0:
-            first_attempt_success += 1
         else:
-            retry_success += 1
+            status = "success"
+            record_data = record.model_dump()
 
-        result = record.model_dump()
-        result["ticket_id"] = ticket_id
-        result["status"] = "success"
+            if attempts == 1:
+                first_attempt_success += 1
+            else:
+                retry_success += 1
 
-        results.append(result)
+        results.append({
+            "ticket_id": ticket_id,
+            "status": status,
+            "attempts": attempts,
+            "record": record_data
+        })
 
-    # Save JSONL output
     os.makedirs(os.path.dirname(OUTPUT_PATH), exist_ok=True)
 
     with open(OUTPUT_PATH, "w", encoding="utf-8") as file:
         for result in results:
             file.write(json.dumps(result) + "\n")
 
-    # Display summary
     print("\n--- Extraction Summary ---")
     print("Total tickets:", len(tickets))
     print("Successful on first attempt:", first_attempt_success)
     print("Successful after retry:", retry_success)
     print("Manual review:", manual_review)
     print("Total valid records:", first_attempt_success + retry_success)
-
+    print(
+        "Recovered 429 responses:",
+        llm_client.recovered_429_count
+    )
+    print("Total HTTP requests:", mock_llm._state["calls"])
     print("\nResults saved to:", OUTPUT_PATH)
 
 
-
-
-    mock_llm.reset()
-
-    sample_ticket = (
-        "Subscriber ID TP01253. "
-        "My last recharge went through fine, now I want to move to the Premium plan."
-    )
-
-    print("\n--- Single Ticket Extraction Test ---")
-
-    result = extraction_chain.invoke({
-        "ticket": sample_ticket
-    })
-
-    print(result)
-    print("\nExtracted as dictionary:")
-    print(result.model_dump())
 if __name__ == "__main__":
     test_pydantic_validation()
     run_extraction()

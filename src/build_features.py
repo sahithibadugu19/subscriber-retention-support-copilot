@@ -1,172 +1,279 @@
 
-"""build_features.py
+"""Retention copilot: generate subscriber retention briefs."""
 
-Build the Part B modelling dataset by combining clean subscriber
-data with recharge behaviour features.
+import os
+import sys
+import json
+import pandas as pd
 
-Reference date: 2026-03-31
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SRC_DIR = os.path.dirname(os.path.abspath(__file__))
+
+sys.path.insert(0, ROOT)
+sys.path.insert(0, SRC_DIR)
+
+from features import build_recharge_features
+from llm_client import call_llm
+
+
+OUTPUT_DIR = os.path.join(ROOT, "outputs")
+
+
+def load_data():
+    """Load clean datasets and build shared recharge features."""
+
+    subscribers = pd.read_csv(
+        os.path.join(ROOT, "data", "clean", "subscribers.csv")
+    )
+
+    recharges = pd.read_csv(
+        os.path.join(ROOT, "data", "clean", "recharges.csv")
+    )
+
+    subscribers = build_recharge_features(
+        subscribers,
+        recharges,
+        reference_date="2026-03-31",
+    )
+
+    priority = pd.read_csv(
+        os.path.join(OUTPUT_DIR, "retention_priority.csv")
+    )
+
+    plans = pd.read_csv(
+        os.path.join(ROOT, "data", "raw", "plans.csv")
+    )
+
+    return subscribers, priority, plans, recharges
+
+
+def get_subscriber_details(subscriber_id):
+    """Get all relevant details for one subscriber."""
+
+    subscribers, priority, plans, _ = load_data()
+
+    subscriber = subscribers[
+        subscribers["subscriber_id"] == subscriber_id
+    ]
+
+    risk = priority[
+        priority["subscriber_id"] == subscriber_id
+    ]
+
+    if subscriber.empty or risk.empty:
+        return None
+
+    subscriber = subscriber.iloc[0].to_dict()
+    risk = risk.iloc[0].to_dict()
+
+    plan = plans[plans["plan_id"] == subscriber["plan_id"]]
+
+    if not plan.empty:
+        plan = plan.iloc[0].to_dict()
+    else:
+        plan = {}
+
+    return {
+        "subscriber": subscriber,
+        "risk": risk,
+        "plan": plan
+    }
+
+
+def get_risk_band(churn_probability):
+    """Convert churn probability into a risk category."""
+
+    if churn_probability >= 0.70:
+        return "High"
+    elif churn_probability >= 0.40:
+        return "Medium"
+    else:
+        return "Low"
+
+
+def count_failed_recharges(subscriber_id):
+    """Get failed recharge count from shared feature engineering."""
+
+    subscribers, _, _, _ = load_data()
+
+    subscriber = subscribers[
+        subscribers["subscriber_id"] == subscriber_id
+    ]
+
+    if subscriber.empty:
+        return 0
+
+    return int(subscriber.iloc[0]["n_failed_6m"])
+
+
+def load_retention_policy():
+    """Load the retention offers policy."""
+
+    policy_path = os.path.join(
+        ROOT, "data", "policies", "retention_offers_policy.txt"
+    )
+
+    with open(policy_path, "r", encoding="utf-8") as file:
+        return file.read()
+
+
+def build_retention_prompt(details, failed_count):
+    """Build the prompt for generating a retention brief."""
+
+    subscriber = details["subscriber"]
+    risk = details["risk"]
+
+    risk_band = get_risk_band(risk["churn_probability"])
+    policy_text = load_retention_policy()
+
+    prompt = f"""
+subscriber_id: {subscriber["subscriber_id"]}
+risk_band: {risk_band}
+tenure_months: {subscriber["tenure_months"]}
+failed_recharges_6m: {failed_count}
+
+city: {subscriber["city"]}
+plan_name: {details["plan"].get("plan_name", "Unknown")}
+monthly_price_inr: {details["plan"].get("monthly_price_inr", "Unknown")}
+churn_probability: {risk["churn_probability"]:.2%}
+revenue_at_risk_inr: {risk["revenue_at_risk_inr"]:.2f}
+
+POLICY CONTEXT:
+[retention_offers_policy.txt]
+{policy_text}
 """
 
-import pandas as pd
-from pathlib import Path
+    return prompt
 
 
-# --------------------------------------------------
-# 1. File paths and reference date
-# --------------------------------------------------
+def generate_retention_brief(subscriber_id):
+    """Generate a retention recommendation using the LLM."""
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+    details = get_subscriber_details(subscriber_id)
 
-SUBSCRIBERS_FILE = PROJECT_ROOT / "data" / "clean" / "subscribers.csv"
-RECHARGES_FILE = PROJECT_ROOT / "data" / "clean" / "recharges.csv"
+    if details is None:
+        return "Subscriber not found in retention priority data."
 
-OUTPUT_FILE = PROJECT_ROOT / "data" / "clean" / "modelling_table.csv"
+    failed_count = int(
+        details["subscriber"]["n_failed_6m"]
+    )
 
-REFERENCE_DATE = pd.Timestamp("2026-03-31")
-START_DATE = REFERENCE_DATE - pd.DateOffset(months=6)
+    prompt = build_retention_prompt(details, failed_count)
 
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                "You are a subscriber retention specialist. "
+                "Generate a retention recommendation using the "
+                "provided subscriber details and policy context. "
+                "Follow the policy strictly. RETENTION BRIEF"
+            )
+        },
+        {
+            "role": "user",
+            "content": prompt
+        }
+    ]
 
-# --------------------------------------------------
-# 2. Load clean datasets
-# --------------------------------------------------
+    response = call_llm(messages)
 
-subscribers = pd.read_csv(SUBSCRIBERS_FILE)
-recharges = pd.read_csv(RECHARGES_FILE)
+    eligibility_note = (
+        "Previous offer acceptance history is unavailable. "
+        "The retention desk must verify the 180-day restriction "
+        "and active-offer/coupon restrictions before approval."
+    )
 
-print("Subscribers shape:", subscribers.shape)
-print("Recharges shape:", recharges.shape)
+    try:
+        brief_data = json.loads(response)
 
+        if isinstance(brief_data, dict):
+            brief_data["eligibility_note"] = eligibility_note
+            return json.dumps(brief_data, indent=2)
 
-# --------------------------------------------------
-# 3. Convert recharge dates and amounts
-# --------------------------------------------------
+        return json.dumps({
+            "brief": brief_data,
+            "eligibility_note": eligibility_note
+        }, indent=2)
 
-recharges["recharge_date"] = pd.to_datetime(
-    recharges["recharge_date"],
-    errors="coerce"
-)
-
-recharges["amount_inr"] = pd.to_numeric(
-    recharges["amount_inr"],
-    errors="coerce"
-)
-
-
-# --------------------------------------------------
-# 4. Filter recharge records to the six-month period
-# --------------------------------------------------
-
-recharges_6m = recharges[
-    (recharges["recharge_date"] >= START_DATE)
-    & (recharges["recharge_date"] <= REFERENCE_DATE)
-].copy()
-
-print("\nRecharge records in six-month period:", len(recharges_6m))
-
-
-# --------------------------------------------------
-# 5. Count successful and failed recharges
-# --------------------------------------------------
-
-success_counts = (
-    recharges_6m[recharges_6m["status"] == "success"]
-    .groupby("subscriber_id")
-    .size()
-    .rename("n_success_6m")
-)
-
-failed_counts = (
-    recharges_6m[recharges_6m["status"] == "failed"]
-    .groupby("subscriber_id")
-    .size()
-    .rename("n_failed_6m")
-)
+    except (json.JSONDecodeError, TypeError):
+        return (
+            response
+            + "\n\nEligibility Note: "
+            + eligibility_note
+        )
 
 
-# --------------------------------------------------
-# 6. Calculate recency in days
-# --------------------------------------------------
+def generate_retention_briefs():
+    """Generate and save briefs for the top 15 priority subscribers."""
 
-last_successful_recharge = (
-    recharges_6m[recharges_6m["status"] == "success"]
-    .groupby("subscriber_id")["recharge_date"]
-    .max()
-)
+    _, priority, _, _ = load_data()
 
-recency = (
-    REFERENCE_DATE - last_successful_recharge
-).dt.days.rename("recency_days")
+    top_subscribers = priority.head(15)
+
+    output_path = os.path.join(
+        OUTPUT_DIR, "retention_briefs.jsonl"
+    )
+
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
+
+    generated_count = 0
+
+    with open(output_path, "w", encoding="utf-8") as file:
+        for _, row in top_subscribers.iterrows():
+
+            subscriber_id = row["subscriber_id"]
+
+            print(
+                f"\nGenerating brief for {subscriber_id}..."
+            )
+
+            brief = generate_retention_brief(subscriber_id)
+
+            try:
+                brief_data = json.loads(brief)
+
+                if isinstance(brief_data, dict):
+                    record = brief_data.copy()
+                    record["subscriber_id"] = subscriber_id
+                else:
+                    record = {
+                        "subscriber_id": subscriber_id,
+                        "brief": brief_data
+                    }
+
+            except (json.JSONDecodeError, TypeError):
+                record = {
+                    "subscriber_id": subscriber_id,
+                    "brief": brief
+                }
+
+            file.write(
+                json.dumps(record, ensure_ascii=False) + "\n"
+            )
+
+            generated_count += 1
+
+            print(
+                f"Brief generated for {subscriber_id}"
+            )
+
+            if subscriber_id == "TP00798":
+                individual_path = os.path.join(
+                    OUTPUT_DIR,
+                    f"retention_brief_{subscriber_id}.json"
+                )
+
+                with open(
+                    individual_path, "w", encoding="utf-8"
+                ) as individual_file:
+                    individual_file.write(brief)
+
+    print("\n--- Retention Brief Generation Summary ---")
+    print("Priority subscribers:", len(top_subscribers))
+    print("Briefs generated:", generated_count)
+    print("Output saved to:", output_path)
 
 
-# --------------------------------------------------
-# 7. Combine recharge features
-# --------------------------------------------------
-
-recharge_features = pd.concat(
-    [success_counts, failed_counts, recency],
-    axis=1
-).reset_index()
-
-recharge_features = recharge_features.rename(
-    columns={"index": "subscriber_id"}
-)
-
-
-# --------------------------------------------------
-# 8. Join features to subscriber data
-# --------------------------------------------------
-
-modelling_table = subscribers.merge(
-    recharge_features,
-    on="subscriber_id",
-    how="left"
-)
-
-# Customers without recharge records get zero counts.
-modelling_table["n_success_6m"] = (
-    modelling_table["n_success_6m"].fillna(0).astype(int)
-)
-
-modelling_table["n_failed_6m"] = (
-    modelling_table["n_failed_6m"].fillna(0).astype(int)
-)
-
-# Do not fill missing recency values.
-# Missing means there was no successful recharge.
-
-
-# --------------------------------------------------
-# 9. Save modelling table
-# --------------------------------------------------
-
-OUTPUT_FILE.parent.mkdir(parents=True, exist_ok=True)
-
-modelling_table.to_csv(OUTPUT_FILE, index=False)
-
-
-# --------------------------------------------------
-# 10. Display verification results
-# --------------------------------------------------
-
-print("\n========== MODELLING TABLE ==========")
-
-print("Final shape:", modelling_table.shape)
-
-print("\nNew feature summary:")
-print(
-    modelling_table[
-        ["n_success_6m", "n_failed_6m", "recency_days"]
-    ].describe()
-)
-
-print(
-    "\nMissing recency values:",
-    modelling_table["recency_days"].isna().sum()
-)
-
-print(
-    "\nSubscribers with zero successful recharges:",
-    (modelling_table["n_success_6m"] == 0).sum()
-)
-
-print("\nSaved modelling table to:", OUTPUT_FILE)
+if __name__ == "__main__":
+    generate_retention_briefs()
